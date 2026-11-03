@@ -1,41 +1,216 @@
 import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 import { Peer } from "peerjs";
 
-// Elemen DOM Tampilan
+// --- Elemen DOM Tampilan ---
+const landingView = document.getElementById("landing-view");
+const roomView = document.getElementById("room-view");
+
+const btnStartMain = document.getElementById("btn-start-main");
+const btnQuickStart = document.getElementById("btn-quick-start");
+const btnLeaveRoom = document.getElementById("btn-leave-room");
+const btnHangup = document.getElementById("btn-hangup");
+
+const btnGuideLanding = document.getElementById("btn-guide-landing");
+const btnViewGuideHero = document.getElementById("btn-view-guide-hero");
+const btnGuideRoom = document.getElementById("btn-guide-room");
+const guideModal = document.getElementById("guide-modal");
+const btnCloseModal = document.getElementById("btn-close-modal");
+
+const btnCopyId = document.getElementById("btn-copy-id");
+const toastMessage = document.getElementById("toast-message");
+
+const btnToggleCam = document.getElementById("btn-toggle-cam");
+const btnToggleMic = document.getElementById("btn-toggle-mic");
+
 const localVideo = document.getElementById("localWebcam");
 const remoteVideo = document.getElementById("remoteVideo");
+const remotePlaceholder = document.getElementById("remote-placeholder");
 const statusTxt = document.getElementById("status");
+const statusDot = document.getElementById("status-dot");
 const myIdDisplay = document.getElementById("my-id");
 const peerIdInput = document.getElementById("peer-id-input");
 const connectBtn = document.getElementById("connect-btn");
 const localSubTxt = document.getElementById("local-sub");
 const remoteSubTxt = document.getElementById("remote-sub");
 
+// --- Variabel State Aplikasi ---
 let handLandmarker = undefined;
 let lastVideoTime = -1;
 let localStream = null;
 let currentText = "";
+let animFrameId = null;
+let isSystemStarted = false;
+let isCamActive = true;
+let isMicActive = true;
 
 // Variabel Jaringan WebRTC (PeerJS)
 let peer = null;
-let dataConnection = null; 
+let currentCall = null;
+let dataConnection = null;
 
-// 1. Inisialisasi MediaPipe
-async function initMediaPipe() {
-  statusTxt.innerText = "Memuat Model AI...";
-  const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm"
-  );
-  handLandmarker = await HandLandmarker.createFromOptions(vision, {
-    baseOptions: {
-      modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
-      delegate: "GPU"
-    },
-    runningMode: "VIDEO",
-    numHands: 1
+// =========================================================================
+// HELPER STATUS & TOAST
+// =========================================================================
+function setAppStatus(text, state = "normal") {
+  if (statusTxt) statusTxt.innerText = text;
+  if (!statusDot) return;
+
+  statusDot.className = "status-dot";
+  if (state === "loading") {
+    statusDot.classList.add("loading");
+  } else if (state === "active") {
+    statusDot.classList.add("active");
+  } else if (state === "error") {
+    statusDot.classList.add("error");
+  }
+}
+
+function showToast(msg) {
+  if (!toastMessage) return;
+  toastMessage.innerText = msg;
+  toastMessage.classList.add("show");
+  setTimeout(() => {
+    toastMessage.classList.remove("show");
+  }, 2500);
+}
+
+// =========================================================================
+// NAVIGASI VIEW & MODAL
+// =========================================================================
+function showRoom() {
+  landingView.classList.add("view-hidden");
+  roomView.classList.remove("view-hidden");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+
+  if (!isSystemStarted) {
+    startSystem();
+  }
+}
+
+function showLanding() {
+  stopSystem();
+  roomView.classList.add("view-hidden");
+  landingView.classList.remove("view-hidden");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function openGuideModal() {
+  if (guideModal) guideModal.classList.add("open");
+}
+
+function closeGuideModal() {
+  if (guideModal) guideModal.classList.remove("open");
+}
+
+// Event Listeners Navigasi
+btnStartMain?.addEventListener("click", showRoom);
+btnQuickStart?.addEventListener("click", showRoom);
+btnLeaveRoom?.addEventListener("click", showLanding);
+btnHangup?.addEventListener("click", showLanding);
+
+btnGuideLanding?.addEventListener("click", openGuideModal);
+btnViewGuideHero?.addEventListener("click", openGuideModal);
+btnGuideRoom?.addEventListener("click", openGuideModal);
+btnCloseModal?.addEventListener("click", closeGuideModal);
+
+guideModal?.addEventListener("click", (e) => {
+  if (e.target === guideModal) closeGuideModal();
+});
+
+// Copy ID Listener
+btnCopyId?.addEventListener("click", () => {
+  const id = myIdDisplay?.innerText?.trim();
+  if (!id || id === "Mendapatkan ID..." || id.includes("Error")) {
+    showToast("ID belum siap untuk disalin!");
+    return;
+  }
+  navigator.clipboard.writeText(id).then(() => {
+    showToast("ID berhasil disalin ke clipboard! 📋");
+  }).catch(() => {
+    showToast("Gagal menyalin ID.");
   });
-  statusTxt.innerText = "Model AI Siap! Menyalakan Jaringan...";
-  startCameraAndNetwork();
+});
+
+// Toggle Kamera & Mikrofon
+btnToggleCam?.addEventListener("click", () => {
+  if (!localStream) return;
+  isCamActive = !isCamActive;
+  localStream.getVideoTracks().forEach(track => track.enabled = isCamActive);
+  btnToggleCam.innerHTML = isCamActive ? "<span>📹 Kamera Aktif</span>" : "<span style='color:#ea4335;'>📷 Kamera Mati</span>";
+});
+
+btnToggleMic?.addEventListener("click", () => {
+  if (!localStream) return;
+  isMicActive = !isMicActive;
+  localStream.getAudioTracks().forEach(track => track.enabled = isMicActive);
+  btnToggleMic.innerHTML = isMicActive ? "<span>🎙️ Mic Aktif</span>" : "<span style='color:#ea4335;'>🔇 Mic Mati</span>";
+});
+
+// =========================================================================
+// INISIALISASI SISTEM (Dijalankan hanya saat masuk room)
+// =========================================================================
+async function startSystem() {
+  isSystemStarted = true;
+  setAppStatus("Memuat Model AI MediaPipe...", "loading");
+
+  try {
+    if (!handLandmarker) {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm"
+      );
+      handLandmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+          delegate: "GPU"
+        },
+        runningMode: "VIDEO",
+        numHands: 1
+      });
+    }
+
+    setAppStatus("Model AI Siap! Mengakses kamera...", "loading");
+    startCameraAndNetwork();
+  } catch (err) {
+    console.error("Gagal menginisialisasi MediaPipe:", err);
+    setAppStatus("Gagal memuat AI", "error");
+  }
+}
+
+function stopSystem() {
+  isSystemStarted = false;
+
+  // Hentikan loop animasi deteksi
+  if (animFrameId) {
+    cancelAnimationFrame(animFrameId);
+    animFrameId = null;
+  }
+
+  // Matikan track webcam & audio
+  if (localStream) {
+    localStream.getTracks().forEach(track => track.stop());
+    localStream = null;
+  }
+  if (localVideo) localVideo.srcObject = null;
+  if (remoteVideo) remoteVideo.srcObject = null;
+  if (remotePlaceholder) remotePlaceholder.classList.remove("hidden");
+
+  // Putus panggilan & koneksi jika ada
+  if (currentCall) {
+    currentCall.close();
+    currentCall = null;
+  }
+  if (dataConnection) {
+    dataConnection.close();
+    dataConnection = null;
+  }
+  if (peer) {
+    peer.destroy();
+    peer = null;
+  }
+
+  if (myIdDisplay) myIdDisplay.innerText = "Mendapatkan ID...";
+  if (localSubTxt) localSubTxt.innerText = "-";
+  if (remoteSubTxt) remoteSubTxt.innerText = "Menunggu isyarat...";
 }
 
 // 2. Nyalakan Kamera lokal & Siapkan Koneksi PeerJS
@@ -44,20 +219,23 @@ function startCameraAndNetwork() {
     .then((stream) => {
       localStream = stream;
       localVideo.srcObject = stream;
-      localVideo.addEventListener("loadeddata", predictWebcam);
+      localVideo.addEventListener("loadeddata", onVideoReady);
       initWebRTC();
     })
     .catch((err) => {
       console.error("Akses kamera gagal:", err);
-      statusTxt.innerText = "Kamera diblokir atau error.";
+      setAppStatus("Akses kamera ditolak / error", "error");
     });
+}
+
+function onVideoReady() {
+  predictWebcam();
 }
 
 // 3. Setup Inti WebRTC (PeerJS)
 function initWebRTC() {
-  statusTxt.innerText = "Menghubungkan ke server signaling...";
+  setAppStatus("Menghubungkan ke signaling...", "loading");
 
-  // FIX: Kata 'const' dihapus agar benar-benar mengisi variabel global 'peer'
   peer = new Peer(undefined, {
     host: '0.peerjs.com',
     port: 443,
@@ -67,19 +245,25 @@ function initWebRTC() {
 
   peer.on('open', (id) => {
     console.log("ID PeerJS Berhasil didapat:", id);
-    // Tembak langsung ke elemen UI milik Nona
     if (myIdDisplay) {
       myIdDisplay.innerText = id;
     }
-    statusTxt.innerText = "Siap melakukan panggilan WebRTC!";
+    setAppStatus("Siap Memanggil / Menerima", "active");
   });
 
   peer.on('call', (call) => {
-    statusTxt.innerText = "Menerima panggilan masuk...";
+    currentCall = call;
+    setAppStatus("Menerima panggilan...", "loading");
     call.answer(localStream);
     call.on('stream', (remoteStream) => {
       remoteVideo.srcObject = remoteStream;
-      statusTxt.innerText = "Panggilan terhubung!";
+      if (remotePlaceholder) remotePlaceholder.classList.add("hidden");
+      setAppStatus("Panggilan Terhubung!", "active");
+    });
+    call.on('close', () => {
+      if (remoteVideo) remoteVideo.srcObject = null;
+      if (remotePlaceholder) remotePlaceholder.classList.remove("hidden");
+      setAppStatus("Panggilan Berakhir", "normal");
     });
   });
 
@@ -89,24 +273,32 @@ function initWebRTC() {
   });
 
   peer.on('error', (err) => {
-    console.error("PeerJS Terjadi Error:", err);
-    statusTxt.innerText = `Error Jaringan: ${err.type}`;
+    console.error("PeerJS Error:", err);
+    setAppStatus(`Error Jaringan: ${err.type}`, "error");
   });
 }
 
-connectBtn.addEventListener('click', () => {
-  if (!peer) return alert("Sabar Nona, server jaringan belum siap!");
+connectBtn?.addEventListener('click', () => {
+  if (!peer) return alert("Server jaringan belum siap!");
   
   const remotePeerId = peerIdInput.value.trim();
-  if (!remotePeerId) return alert("Masukkan ID temanmu dulu, Nona!");
+  if (!remotePeerId) return alert("Masukkan ID temanmu terlebih dahulu!");
 
-  statusTxt.innerText = "Menghubungkan...";
+  setAppStatus("Menghubungi teman...", "loading");
 
-  const call = peer.call(remotePeerId, localStream);
-  call.on('stream', (remoteStream) => {
-    remoteVideo.srcObject = remoteStream;
-    statusTxt.innerText = "Panggilan video terhubung!";
-  });
+  currentCall = peer.call(remotePeerId, localStream);
+  if (currentCall) {
+    currentCall.on('stream', (remoteStream) => {
+      remoteVideo.srcObject = remoteStream;
+      if (remotePlaceholder) remotePlaceholder.classList.add("hidden");
+      setAppStatus("Panggilan Terhubung!", "active");
+    });
+    currentCall.on('close', () => {
+      if (remoteVideo) remoteVideo.srcObject = null;
+      if (remotePlaceholder) remotePlaceholder.classList.remove("hidden");
+      setAppStatus("Panggilan Berakhir", "normal");
+    });
+  }
 
   dataConnection = peer.connect(remotePeerId);
   setupDataChannelEvents();
@@ -117,7 +309,7 @@ function setupDataChannelEvents() {
 
   dataConnection.on('open', () => {
     console.log("Jalur data WebRTC berhasil terbuka!");
-    statusTxt.innerText = "Koneksi data siap, selamat mengobrol!";
+    setAppStatus("Terhubung & Subtitle Siap!", "active");
   });
   
   dataConnection.on('data', (data) => {
@@ -125,13 +317,21 @@ function setupDataChannelEvents() {
       remoteSubTxt.innerText = data;
     }
   });
+
+  dataConnection.on('close', () => {
+    if (remoteSubTxt) remoteSubTxt.innerText = "Koneksi data terputus";
+  });
 }
 
-// 4. Proses MediaPipe SIBI (A-P) + Kata/Frasa Populer
+// =========================================================================
+// 4. PROSES MEDIAPIPE SIBI (A-P) + KATA/FRASA POPULER
+// =========================================================================
 async function predictWebcam() {
+  if (!isSystemStarted || !localVideo || !handLandmarker) return;
+
   let startTimeMs = performance.now();
   
-  if (lastVideoTime !== localVideo.currentTime) {
+  if (lastVideoTime !== localVideo.currentTime && localVideo.readyState >= 2) {
     lastVideoTime = localVideo.currentTime;
     const results = handLandmarker.detectForVideo(localVideo, startTimeMs);
     
@@ -163,9 +363,9 @@ async function predictWebcam() {
       const distIdxToMid    = Math.hypot(landmarks[8].x - landmarks[12].x, landmarks[8].y - landmarks[12].y);
       const distThumbToPinky = Math.hypot(landmarks[4].x - landmarks[20].x, landmarks[4].y - landmarks[20].y);
 
-      // =========================================================================
-      // 📌 AREA KATA / FRASA POPULER
-      // =========================================================================
+      // =====================================================================
+      // Kata / Frasa Populer
+      // =====================================================================
       if (isThumbUp && isIndexUp && isPinkyUp && isMiddleDown && isRingDown && distThumbToIdx > 0.08) {
         detectedSign = "I LOVE YOU 🤟";
       }
@@ -173,9 +373,9 @@ async function predictWebcam() {
         detectedSign = "HALO 👋";
       }
 
-      // =========================================================================
-      // 📌 AREA ABJAD SIBI (A - P)
-      // =========================================================================
+      // =====================================================================
+      // AREA ABJAD SIBI (A - P)
+      // =====================================================================
       // Huruf B: Empat jari tegak lurus rapat ke atas, jempol melipat di depan telapak
       else if (isIndexUp && isMiddleUp && isRingUp && isPinkyUp && landmarks[4].y > landmarks[10].y) {
         detectedSign = "Huruf: B";
@@ -200,7 +400,7 @@ async function predictWebcam() {
       else if (isThumbUp && isIndexUp && isMiddleDown && isRingDown && isPinkyDown && distThumbToIdx > 0.10) {
         detectedSign = "Huruf: L";
       }
-      // Huruf K: Telunjuk & Tengah TEGAK (seperti V), Jempol masuk di antara keduanya (dekat sendi jari tengah)
+      // Huruf K: Telunjuk & Tengah TEGAK (seperti V), Jempol masuk di antara keduanya
       else if (isIndexUp && isMiddleUp && !isRingUp && !isPinkyUp && landmarks[4].y < landmarks[9].y && landmarks[4].y > landmarks[12].y) {
         detectedSign = "Huruf: K";
       }
@@ -216,11 +416,11 @@ async function predictWebcam() {
       else if (isIndexHorizontal && isMiddleDown && !isRingUp && !isPinkyUp) {
         detectedSign = "Huruf: G";
       }
-      // Huruf O: Semua jari menekuk melengkung, ujung jempol mendekati atau menempel ke semua ujung jari (kuncup membulat)
+      // Huruf O: Semua jari menekuk melengkung, ujung jempol mendekati atau menempel ke semua ujung jari
       else if (distThumbToIdx < 0.06 && distThumbToMid < 0.06 && distThumbToPinky < 0.07) {
         detectedSign = "Huruf: O";
       }
-      // Huruf M: Jari mengepal ke bawah, jempol berada di bawah tingkat jari manis (Y jempol lebih rendah/tersembunyi)
+      // Huruf M: Jari mengepal ke bawah, jempol berada di bawah tingkat jari manis
       else if (isIndexDown && isMiddleDown && isRingDown && isPinkyDown && landmarks[4].x > landmarks[14].x) {
         detectedSign = "Huruf: M";
       }
@@ -236,17 +436,12 @@ async function predictWebcam() {
       else if (isIndexDown && isMiddleDown && isRingDown && isPinkyDown && landmarks[4].y < landmarks[6].y && landmarks[4].x < landmarks[5].x) {
         detectedSign = "Huruf: A";
       }
-      /// Huruf E: Base seperti huruf B (tegak menghadap depan), tapi ujung 4 jari menekuk sedikit ke bawah
+      // Huruf E: Base seperti huruf B, tapi ujung 4 jari menekuk sedikit ke bawah
       else if (
-        // 1. Jari Telunjuk menekuk sedikit (ujung [8] di bawah sendi tengah [7], tapi di atas pangkal [5])
         landmarks[8].y > landmarks[7].y && landmarks[8].y < landmarks[5].y &&
-        // 2. Jari Tengah menekuk sedikit (ujung [12] di bawah sendi tengah [11], tapi di atas pangkal [9])
         landmarks[12].y > landmarks[11].y && landmarks[12].y < landmarks[9].y &&
-        // 3. Jari Manis menekuk sedikit (ujung [16] di bawah sendi tengah [15], tapi di atas pangkal [13])
         landmarks[16].y > landmarks[15].y && landmarks[16].y < landmarks[13].y &&
-        // 4. Jari Kelingking menekuk sedikit (ujung [20] di bawah sendi tengah [19], tapi di atas pangkal [17])
         landmarks[20].y > landmarks[19].y && landmarks[20].y < landmarks[17].y &&
-        // 5. Jempol melintang menekuk di depan telapak tangan (posisi X jempol masuk ke arah dalam)
         landmarks[4].x > landmarks[3].x
       ) {
         detectedSign = "Huruf: E";
@@ -268,8 +463,5 @@ async function predictWebcam() {
     }
   }
   
-  window.requestAnimationFrame(predictWebcam);
+  animFrameId = window.requestAnimationFrame(predictWebcam);
 }
-
-// Jalankan program awal
-initMediaPipe();

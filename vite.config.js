@@ -1,8 +1,8 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  // Ganti 'nama-repositori-nona' dengan nama folder/project yang akan dibuat di GitHub nanti
-  base: '/meet-isyarat/', 
+  // Gunakan './' agar path asset relatif dan fleksibel di GitHub Pages tanpa error 404
+  base: './', 
   server: {
     allowedHosts: [
       'localhost',
